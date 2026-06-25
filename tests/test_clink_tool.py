@@ -61,14 +61,13 @@ def test_registry_lists_roles():
     assert "default" in registry.list_roles("codex")
     codex_client = registry.get_client("codex")
     # Verify codex stays sandboxed while keeping upstream web_search_request support.
+    assert codex_client.pre_subcommand_args == ["--enable", "web_search_request"]
     assert codex_client.config_args == [
         "--json",
         "--sandbox",
         "workspace-write",
         "-c",
         'approval_policy="never"',
-        "--enable",
-        "web_search_request",
     ]
 
 

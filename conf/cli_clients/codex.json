@@ -1,12 +1,14 @@
 {
   "name": "codex",
   "command": "codex",
+  "pre_subcommand_args": [
+    "--enable",
+    "web_search_request"
+  ],
   "additional_args": [
     "--json",
     "--sandbox", "workspace-write",
-    "-c", "approval_policy=\"never\"",
-    "--enable",
-    "web_search_request"
+    "-c", "approval_policy=\"never\""
   ],
   "env": {},
   "roles": {

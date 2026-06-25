@@ -168,7 +168,7 @@ Clink configurations live in `conf/cli_clients/`. We ship presets for the suppor
 
 - `gemini.json` – runs `gemini --telemetry false --yolo -o json`
 - `claude.json` – runs `claude --print --output-format json --permission-mode acceptEdits --model sonnet`
-- `codex.json` – runs `codex exec --json --sandbox workspace-write -c approval_policy="never" --enable web_search_request`
+- `codex.json` – runs `codex --enable web_search_request exec --json --sandbox workspace-write -c approval_policy="never"`
 
 > **CAUTION**: These presets intentionally allow CLI agents to edit files or launch tools autonomously via MCP. Codex keeps the workspace-write sandbox while disabling approval prompts; Gemini and Claude rely on their own automatic-approval flags. Only enable them in trusted workspaces and tailor role prompts or CLI configs if you need more guardrails.
 
