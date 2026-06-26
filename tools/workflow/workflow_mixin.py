@@ -20,6 +20,7 @@ Features:
 - Comprehensive type annotations for IDE support
 """
 
+import inspect
 import json
 import logging
 import os
@@ -1498,6 +1499,8 @@ class BaseWorkflowMixin(ABC):
                 thinking_mode=self.get_request_thinking_mode(request),
                 images=list(set(self.consolidated_findings.images)) if self.consolidated_findings.images else None,
             )
+            if inspect.isawaitable(model_response):
+                model_response = await model_response
 
             if model_response.content:
                 content = model_response.content.strip()
@@ -1530,9 +1533,24 @@ class BaseWorkflowMixin(ABC):
             else:
                 return {"error": "No response from model", "status": "empty_response"}
 
+        except ToolExecutionError:
+            raise
         except Exception as e:
             logger.error(f"Error calling expert analysis: {e}", exc_info=True)
-            return {"error": str(e), "status": "analysis_error"}
+            if self._is_deferred_model_selection_error(e):
+                return {"error": str(e), "status": "analysis_error"}
+            raise ToolExecutionError(
+                json.dumps({"error": str(e), "status": "analysis_error"}, ensure_ascii=False)
+            ) from e
+
+    @staticmethod
+    def _is_deferred_model_selection_error(error: Exception) -> bool:
+        """Identify direct-execute model-selection failures that remain in-band workflow output."""
+        message = str(error)
+        return (
+            "Model parameter is required in auto mode" in message
+            or ("Model '" in message and "is not available with current API keys" in message)
+        )
 
     def _process_work_step(self, step_data: dict):
         """
