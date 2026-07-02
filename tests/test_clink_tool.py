@@ -1,7 +1,9 @@
 import json
+import importlib
 
 import pytest
 
+import tools.clink as clink_module
 from clink import get_registry
 from clink.agents import AgentOutput
 from clink.parsers.base import ParsedCLIResponse
@@ -69,6 +71,49 @@ def test_registry_lists_roles():
         "-c",
         'approval_policy="never"',
     ]
+
+
+def test_max_response_chars_defaults_to_20000(monkeypatch):
+    monkeypatch.delenv("CLINK_MAX_RESPONSE_CHARS", raising=False)
+
+    reloaded = importlib.reload(clink_module)
+    try:
+        assert reloaded.MAX_RESPONSE_CHARS == 20_000
+    finally:
+        importlib.reload(clink_module)
+
+
+def test_max_response_chars_uses_env_override(monkeypatch):
+    monkeypatch.setenv("CLINK_MAX_RESPONSE_CHARS", "12000")
+
+    reloaded = importlib.reload(clink_module)
+    try:
+        assert reloaded.MAX_RESPONSE_CHARS == 12_000
+    finally:
+        monkeypatch.delenv("CLINK_MAX_RESPONSE_CHARS", raising=False)
+        importlib.reload(clink_module)
+
+
+def test_max_response_chars_clamps_too_small_override(monkeypatch):
+    monkeypatch.setenv("CLINK_MAX_RESPONSE_CHARS", "12")
+
+    reloaded = importlib.reload(clink_module)
+    try:
+        assert reloaded.MAX_RESPONSE_CHARS == reloaded.MIN_RESPONSE_CHARS
+    finally:
+        monkeypatch.delenv("CLINK_MAX_RESPONSE_CHARS", raising=False)
+        importlib.reload(clink_module)
+
+
+def test_max_response_chars_rejects_invalid_override(monkeypatch):
+    monkeypatch.setenv("CLINK_MAX_RESPONSE_CHARS", "not-a-number")
+
+    reloaded = importlib.reload(clink_module)
+    try:
+        assert reloaded.MAX_RESPONSE_CHARS == reloaded.DEFAULT_MAX_RESPONSE_CHARS
+    finally:
+        monkeypatch.delenv("CLINK_MAX_RESPONSE_CHARS", raising=False)
+        importlib.reload(clink_module)
 
 
 def test_codegen_role_available():
@@ -272,6 +317,53 @@ Test with: python -c "from calculator import add; print(add(2, 3))"
     metadata = payload.get("metadata", {})
     assert metadata.get("cli_name") == "gemini"
     assert metadata.get("role") == "codegen"
+
+
+def test_apply_output_limit_codegen_with_summary_keeps_only_summary():
+    tool = CLinkTool()
+    client = tool._registry.get_client("gemini")
+    generated_code = "def generated_function():\n    return 'important generated code'\n"
+    summary = "Generated a helper function."
+    content = (
+        "<GENERATED-CODE>\n"
+        f"<NEWFILE: generated.py>\n{generated_code}</NEWFILE>\n"
+        f"{'x' * MAX_RESPONSE_CHARS}\n"
+        f"<SUMMARY>{summary}</SUMMARY>\n"
+        "</GENERATED-CODE>"
+    )
+
+    limited, metadata = tool._apply_output_limit(client, content, {"role": "codegen", "events": ["raw"]})
+
+    assert limited == summary
+    assert generated_code not in limited
+    assert metadata["output_summarized"] is True
+    assert metadata["output_original_length"] == len(content)
+    assert metadata["output_limit"] == MAX_RESPONSE_CHARS
+    assert metadata["events_removed_for_summary"] is True
+
+
+def test_apply_output_limit_codegen_without_summary_keeps_excerpt_only():
+    tool = CLinkTool()
+    client = tool._registry.get_client("gemini")
+    generated_code = "def generated_function():\n    return 'important generated code'\n"
+    content = (
+        "<GENERATED-CODE>\n"
+        f"<NEWFILE: generated.py>\n{generated_code}</NEWFILE>\n"
+        f"{'x' * MAX_RESPONSE_CHARS}\n"
+        "</GENERATED-CODE>"
+    )
+
+    limited, metadata = tool._apply_output_limit(client, content, {"role": "codegen", "events": ["raw"]})
+
+    assert "exceeding the configured clink limit" in limited
+    assert "--- Begin excerpt" in limited
+    assert generated_code in limited
+    assert limited.rstrip().endswith("--- End excerpt ---")
+    assert metadata["output_truncated"] is True
+    assert metadata["output_original_length"] == len(content)
+    assert metadata["output_limit"] == MAX_RESPONSE_CHARS
+    assert metadata["output_excerpt_length"] == min(4000, MAX_RESPONSE_CHARS // 2)
+    assert metadata["events_removed_for_truncated"] is True
 
 @pytest.mark.parametrize(
     ("cli_name", "expected_phrase"),

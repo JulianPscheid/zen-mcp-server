@@ -19,10 +19,41 @@ from tools.models import ToolModelCategory, ToolOutput
 from tools.shared.base_models import COMMON_FIELD_DESCRIPTIONS
 from tools.shared.exceptions import ToolExecutionError
 from tools.simple.base import SchemaBuilder, SimpleTool
+from utils.env import get_env
 
 logger = logging.getLogger(__name__)
 
-MAX_RESPONSE_CHARS = 20_000
+DEFAULT_MAX_RESPONSE_CHARS = 20_000
+MIN_RESPONSE_CHARS = 1_000
+
+
+def _resolve_max_response_chars() -> int:
+    raw_value = get_env("CLINK_MAX_RESPONSE_CHARS")
+    if not raw_value:
+        return DEFAULT_MAX_RESPONSE_CHARS
+
+    try:
+        configured_limit = int(raw_value)
+    except ValueError:
+        logger.warning(
+            "Invalid CLINK_MAX_RESPONSE_CHARS value %r; using default %d.",
+            raw_value,
+            DEFAULT_MAX_RESPONSE_CHARS,
+        )
+        return DEFAULT_MAX_RESPONSE_CHARS
+
+    if configured_limit < MIN_RESPONSE_CHARS:
+        logger.warning(
+            "CLINK_MAX_RESPONSE_CHARS value %d is below minimum %d; using minimum.",
+            configured_limit,
+            MIN_RESPONSE_CHARS,
+        )
+        return MIN_RESPONSE_CHARS
+
+    return configured_limit
+
+
+MAX_RESPONSE_CHARS = _resolve_max_response_chars()
 SUMMARY_PATTERN = re.compile(r"<SUMMARY>(.*?)</SUMMARY>", re.IGNORECASE | re.DOTALL)
 _CLI_AGENT_DISPLAY_NAMES: dict[str, str] = {
     "claude": "Claude Code agent",
