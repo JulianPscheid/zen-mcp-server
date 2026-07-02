@@ -16,7 +16,7 @@ from abc import abstractmethod
 from typing import Any, Optional
 
 from tools.shared.base_models import ToolRequest
-from tools.shared.base_tool import BaseTool
+from tools.shared.base_tool import BaseTool, compose_prompt_file_with_embedded_history, has_prompt_file
 from tools.shared.exceptions import ToolExecutionError
 from tools.shared.schema_builders import SchemaBuilder
 
@@ -259,6 +259,13 @@ class SimpleTool(BaseTool):
         except AttributeError:
             pass
 
+    def set_request_prompt(self, request, prompt: str) -> None:
+        """Set prompt on request. Override for custom prompt setting."""
+        try:
+            request.prompt = prompt
+        except AttributeError:
+            pass
+
     def get_actually_processed_files(self) -> list:
         """Get actually processed files. Override for custom file tracking."""
         try:
@@ -341,7 +348,11 @@ class SimpleTool(BaseTool):
 
                 if has_embedded_conversation_history(field_value):
                     # Use pre-embedded history
-                    prompt = field_value
+                    current_args = getattr(self, "_current_arguments", None) or {}
+                    if has_prompt_file(self.get_request_files(request)) or "_original_user_prompt" in current_args:
+                        prompt = self.handle_prompt_file_with_fallback(request)
+                    else:
+                        prompt = field_value
                     logger.debug(f"{self.get_name()}: Using pre-embedded conversation history")
                 else:
                     # No embedded history - reconstruct it (for in-process calls)
@@ -897,11 +908,27 @@ Please provide a thoughtful, comprehensive response:"""
             # Update request files list if needed
             if updated_files is not None:
                 self.set_request_files(request, updated_files)
+                current_args = getattr(self, "_current_arguments", None)
+                if current_args is not None:
+                    current_args["absolute_file_paths"] = updated_files
         else:
             prompt_content = None
 
         # Use prompt.txt content if available, otherwise use the prompt field
-        user_content = prompt_content if prompt_content else self.get_request_prompt(request)
+        request_prompt = self.get_request_prompt(request)
+        if prompt_content:
+            current_args = getattr(self, "_current_arguments", None)
+            user_content = compose_prompt_file_with_embedded_history(
+                request_prompt,
+                prompt_content,
+                original_user_prompt=current_args.get("_original_user_prompt") if current_args else None,
+            )
+            self.set_request_prompt(request, user_content)
+            if current_args is not None:
+                current_args["prompt"] = user_content
+                current_args["_original_user_prompt"] = prompt_content
+        else:
+            user_content = request_prompt
 
         # Check user input size at MCP transport boundary (excluding conversation history)
         validation_content = self.get_prompt_content_for_size_validation(user_content)

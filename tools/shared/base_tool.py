@@ -43,6 +43,84 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+NEW_USER_INPUT_MARKER = "=== NEW USER INPUT ==="
+PROMPT_FILE_BASENAME = "prompt.txt"
+
+
+def has_prompt_file(files: Optional[list[str]]) -> bool:
+    """Return True when the file list includes a prompt.txt payload."""
+    return any(os.path.basename(file_path) == PROMPT_FILE_BASENAME for file_path in files or [])
+
+
+def _extract_prompt_file_body(content: str) -> Optional[str]:
+    """Extract raw prompt text from read_file_content() output or direct test content."""
+    if "--- BEGIN FILE:" in content and "--- END FILE:" in content:
+        lines = content.split("\n")
+        in_content = False
+        content_lines = []
+        for line in lines:
+            if line.startswith("--- BEGIN FILE:"):
+                in_content = True
+                continue
+            if line.startswith("--- END FILE:"):
+                break
+            if in_content:
+                content_lines.append(line)
+        return "\n".join(content_lines)
+
+    if not content.startswith("\n--- ERROR"):
+        return content
+
+    return None
+
+
+def extract_prompt_file_content(files: Optional[list[str]]) -> tuple[Optional[str], Optional[list[str]]]:
+    """Read prompt.txt content and return the remaining file list."""
+    if not files:
+        return None, files
+
+    prompt_content = None
+    updated_files = []
+    found_prompt_file = False
+
+    for file_path in files:
+        if os.path.basename(file_path) == PROMPT_FILE_BASENAME:
+            found_prompt_file = True
+            try:
+                content, _ = read_file_content(file_path)
+                prompt_content = _extract_prompt_file_body(content)
+            except Exception:
+                # If we can't read the file, we'll just skip it; normal file handling
+                # paths will report access errors for the remaining files.
+                pass
+        else:
+            updated_files.append(file_path)
+
+    if found_prompt_file:
+        return prompt_content, updated_files
+
+    return None, files
+
+
+def compose_prompt_file_with_embedded_history(
+    prompt: str,
+    prompt_content: str,
+    *,
+    original_user_prompt: Optional[str] = None,
+) -> str:
+    """Replace only the current-user segment when prompt.txt accompanies embedded history."""
+    from utils.conversation_memory import has_embedded_conversation_history
+
+    if not has_embedded_conversation_history(prompt) or NEW_USER_INPUT_MARKER not in prompt:
+        return prompt_content
+
+    prefix, tail = prompt.split(NEW_USER_INPUT_MARKER, 1)
+    if original_user_prompt and original_user_prompt in tail:
+        return f"{prefix}{NEW_USER_INPUT_MARKER}{tail.replace(original_user_prompt, prompt_content, 1)}"
+
+    return f"{prefix}{NEW_USER_INPUT_MARKER}\n{prompt_content}"
+
+
 class BaseTool(ABC):
     """
     Abstract base class for all PAL MCP tools.
@@ -900,50 +978,7 @@ class BaseTool(ABC):
         Returns:
             tuple: (prompt_content, updated_files_list)
         """
-        if not files:
-            return None, files
-
-        prompt_content = None
-        updated_files = []
-
-        for file_path in files:
-
-            # Check if the filename is exactly "prompt.txt"
-            # This ensures we don't match files like "myprompt.txt" or "prompt.txt.bak"
-            if os.path.basename(file_path) == "prompt.txt":
-                try:
-                    # Read prompt.txt content and extract just the text
-                    content, _ = read_file_content(file_path)
-                    # Extract the content between the file markers
-                    if "--- BEGIN FILE:" in content and "--- END FILE:" in content:
-                        lines = content.split("\n")
-                        in_content = False
-                        content_lines = []
-                        for line in lines:
-                            if line.startswith("--- BEGIN FILE:"):
-                                in_content = True
-                                continue
-                            elif line.startswith("--- END FILE:"):
-                                break
-                            elif in_content:
-                                content_lines.append(line)
-                        prompt_content = "\n".join(content_lines)
-                    else:
-                        # Fallback: if it's already raw content (from tests or direct input)
-                        # and doesn't have error markers, use it directly
-                        if not content.startswith("\n--- ERROR"):
-                            prompt_content = content
-                        else:
-                            prompt_content = None
-                except Exception:
-                    # If we can't read the file, we'll just skip it
-                    # The error will be handled elsewhere
-                    pass
-            else:
-                # Keep the original path in the files list (will be translated later by read_files)
-                updated_files.append(file_path)
-
-        return prompt_content, updated_files if updated_files else None
+        return extract_prompt_file_content(files)
 
     def get_prompt_content_for_size_validation(self, user_content: str) -> str:
         """

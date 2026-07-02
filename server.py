@@ -1072,6 +1072,17 @@ async def reconstruct_thread_context(arguments: dict[str, Any]) -> dict[str, Any
             f"This will create a new conversation thread that can continue with follow-up exchanges."
         )
 
+    # Resolve prompt.txt before recording or embedding the new turn so continuation
+    # memory stores the actual user input instead of the CLI transport stub.
+    from tools.shared.base_tool import extract_prompt_file_content
+
+    prompt_file_content, updated_files = extract_prompt_file_content(arguments.get("absolute_file_paths"))
+    if prompt_file_content:
+        arguments = arguments.copy()
+        arguments["prompt"] = prompt_file_content
+        if updated_files is not None:
+            arguments["absolute_file_paths"] = updated_files
+
     # Add user's new input to the conversation
     user_prompt = arguments.get("prompt", "")
     if user_prompt:
