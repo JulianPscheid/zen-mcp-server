@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .agy import AgyTextParser
 from .base import BaseParser, ParsedCLIResponse, ParserError
 from .claude import ClaudeJSONParser
 from .codex import CodexJSONLParser
@@ -9,6 +10,7 @@ from .gemini import GeminiJSONParser
 from .grok import GrokJSONParser
 
 _PARSER_CLASSES: dict[str, type[BaseParser]] = {
+    AgyTextParser.name: AgyTextParser,
     CodexJSONLParser.name: CodexJSONLParser,
     GeminiJSONParser.name: GeminiJSONParser,
     ClaudeJSONParser.name: ClaudeJSONParser,

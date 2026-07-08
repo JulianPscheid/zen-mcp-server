@@ -56,6 +56,7 @@ def _resolve_max_response_chars() -> int:
 MAX_RESPONSE_CHARS = _resolve_max_response_chars()
 SUMMARY_PATTERN = re.compile(r"<SUMMARY>(.*?)</SUMMARY>", re.IGNORECASE | re.DOTALL)
 _CLI_AGENT_DISPLAY_NAMES: dict[str, str] = {
+    "agy": "Antigravity CLI agent (Gemini)",
     "claude": "Claude Code agent",
     "codex": "Codex CLI agent",
     "gemini": "Gemini CLI agent",

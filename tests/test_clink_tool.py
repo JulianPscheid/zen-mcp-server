@@ -1,5 +1,8 @@
+import asyncio
 import importlib
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +11,33 @@ from clink import get_registry
 from clink.agents import AgentOutput
 from clink.parsers.base import ParsedCLIResponse
 from tools.clink import MAX_RESPONSE_CHARS, CLinkRequest, CLinkTool
+
+_AGY_STUB_PREFIX = "Follow the instructions in the file at "
+_AGY_STUB_SUFFIX = ". That file contains your complete task; read it first."
+
+
+class DummyAgyProcess:
+    def __init__(self, *, stdout: bytes = b"", stderr: bytes = b"", returncode: int = 0):
+        self._stdout = stdout
+        self._stderr = stderr
+        self.returncode = returncode
+        self.communicate_inputs: list[bytes | None] = []
+
+    async def communicate(self, input_data=None):
+        self.communicate_inputs.append(input_data)
+        return self._stdout, self._stderr
+
+
+def _agy_prompt_stub(command: list[str]) -> str:
+    idx = command.index("-p")
+    return command[idx + 1]
+
+
+def _agy_prompt_file_path(command: list[str]) -> Path:
+    stub = _agy_prompt_stub(command)
+    assert stub.startswith(_AGY_STUB_PREFIX)
+    assert stub.endswith(_AGY_STUB_SUFFIX)
+    return Path(stub[len(_AGY_STUB_PREFIX) : -len(_AGY_STUB_SUFFIX)])
 
 
 @pytest.mark.asyncio
@@ -57,7 +87,7 @@ async def test_clink_tool_execute(monkeypatch):
 def test_registry_lists_roles():
     registry = get_registry()
     clients = registry.list_clients()
-    assert {"codex", "gemini", "grok"}.issubset(set(clients))
+    assert set(clients) == {"agy", "claude", "codex", "gemini", "grok"}
     roles = registry.list_roles("gemini")
     assert "default" in roles
     assert "default" in registry.list_roles("codex")
@@ -83,6 +113,33 @@ def test_registry_lists_roles():
     assert grok_client.get_role("codegen").prompt_path.name == "default_codegen.txt"
     for role_name in registry.list_roles("grok"):
         assert grok_client.get_role(role_name).prompt_path.exists()
+    agy_client = registry.get_client("agy")
+    assert agy_client.parser == "agy_text"
+    assert agy_client.runner == "agy"
+    assert agy_client.internal_args == []
+    assert agy_client.config_args == [
+        "--model",
+        "Gemini 3.1 Pro (High)",
+        "--dangerously-skip-permissions",
+        "--print-timeout",
+        "30m",
+    ]
+    assert set(registry.list_roles("agy")) == {"default", "planner", "codereviewer", "codegen"}
+    assert agy_client.get_role("default").prompt_path.name == "default.txt"
+    assert agy_client.get_role("planner").prompt_path.name == "default_planner.txt"
+    assert agy_client.get_role("codereviewer").prompt_path.name == "default_codereviewer.txt"
+    assert agy_client.get_role("codegen").prompt_path.name == "default_codegen.txt"
+    for role_name in registry.list_roles("agy"):
+        assert agy_client.get_role(role_name).prompt_path.exists()
+
+
+def test_input_schema_lists_all_cli_clients_and_agy_roles():
+    tool = CLinkTool()
+    schema = tool.get_input_schema()
+
+    assert set(schema["properties"]["cli_name"]["enum"]) == {"agy", "claude", "codex", "gemini", "grok"}
+    assert "agy: codegen, codereviewer, default, planner" in schema["properties"]["role"]["description"]
+    assert "cli_name" in schema["required"]
 
 
 def test_max_response_chars_defaults_to_20000(monkeypatch):
@@ -385,6 +442,7 @@ def test_apply_output_limit_codegen_without_summary_keeps_excerpt_only():
         ("codex", "Codex CLI agent"),
         ("gemini", "Gemini CLI agent"),
         ("grok", "Grok CLI agent"),
+        ("agy", "Antigravity CLI agent (Gemini)"),
     ],
 )
 def test_agent_capabilities_guidance_reflects_cli_name(cli_name, expected_phrase):
@@ -437,6 +495,7 @@ async def test_prepare_prompt_defaults_cli_name():
         ("grok", "Grok CLI agent", True),
         ("codex", "Codex CLI agent", False),
         ("gemini", "Gemini CLI agent", False),
+        ("agy", "Antigravity CLI agent (Gemini)", False),
     ],
 )
 async def test_prepare_prompt_system_prompt_delivery_by_cli(cli_name, expected_phrase, expected_external):
@@ -459,3 +518,60 @@ async def test_prepare_prompt_system_prompt_delivery_by_cli(cli_name, expected_p
         assert system_prompt not in prompt
     else:
         assert system_prompt in prompt
+
+
+@pytest.mark.asyncio
+async def test_clink_tool_agy_uses_inline_prompt_file_stub_and_pinned_model(monkeypatch):
+    tool = CLinkTool()
+    process = DummyAgyProcess(stdout=b"Agy response\n")
+    captured: dict[str, object] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        command = [str(arg) for arg in args]
+        prompt_path = _agy_prompt_file_path(command)
+        captured["args"] = command
+        captured["kwargs"] = kwargs
+        captured["prompt_file_path"] = prompt_path
+        captured["prompt_file_content_at_launch"] = prompt_path.read_text(encoding="utf-8")
+        return process
+
+    def fake_which(executable_name, path=None):
+        return f"/usr/bin/{executable_name}"
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr(shutil, "which", fake_which)
+
+    results = await tool.execute(
+        {
+            "prompt": "Review auth module",
+            "cli_name": "agy",
+            "role": "default",
+            "absolute_file_paths": [],
+            "images": [],
+        }
+    )
+
+    payload = json.loads(results[0].text)
+    metadata = payload["metadata"]
+    command = metadata["command"]
+    stub = _agy_prompt_stub(command)
+    prompt_path = captured["prompt_file_path"]
+    prompt_file_content = captured["prompt_file_content_at_launch"]
+    system_prompt = tool._registry.get_client("agy").get_role("default").prompt_path.read_text(encoding="utf-8").strip()
+
+    assert payload["content"] == "Agy response"
+    assert command == captured["args"]
+    assert command.count("-p") == 1
+    assert command[-2:] == ["-p", stub]
+    assert str(prompt_path) in stub
+    assert prompt_path.is_absolute()
+    assert "--model" in command
+    assert command[command.index("--model") + 1] == "Gemini 3.1 Pro (High)"
+    assert "--print-timeout" in command
+    assert command[command.index("--print-timeout") + 1] == "30m"
+    assert "--dangerously-skip-permissions" in command
+    assert process.communicate_inputs == [b""]
+    assert "Antigravity CLI agent (Gemini)" in prompt_file_content
+    assert "=== USER REQUEST ===\nReview auth module" in prompt_file_content
+    assert system_prompt in prompt_file_content
+    assert not prompt_path.exists()
