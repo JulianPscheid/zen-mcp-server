@@ -59,6 +59,7 @@ _CLI_AGENT_DISPLAY_NAMES: dict[str, str] = {
     "claude": "Claude Code agent",
     "codex": "Codex CLI agent",
     "gemini": "Gemini CLI agent",
+    "grok": "Grok CLI agent",
 }
 
 
@@ -342,7 +343,7 @@ class CLinkTool(SimpleTool):
 
     def _use_external_system_prompt(self, client: ResolvedCLIClient) -> bool:
         runner_name = (client.runner or client.name).lower()
-        return runner_name == "claude"
+        return runner_name in {"claude", "grok"}
 
     def _build_success_metadata(
         self,

@@ -1,5 +1,5 @@
-import json
 import importlib
+import json
 
 import pytest
 
@@ -57,7 +57,7 @@ async def test_clink_tool_execute(monkeypatch):
 def test_registry_lists_roles():
     registry = get_registry()
     clients = registry.list_clients()
-    assert {"codex", "gemini"}.issubset(set(clients))
+    assert {"codex", "gemini", "grok"}.issubset(set(clients))
     roles = registry.list_roles("gemini")
     assert "default" in roles
     assert "default" in registry.list_roles("codex")
@@ -71,6 +71,18 @@ def test_registry_lists_roles():
         "-c",
         'approval_policy="never"',
     ]
+    grok_client = registry.get_client("grok")
+    assert grok_client.parser == "grok_json"
+    assert grok_client.runner == "grok"
+    assert grok_client.internal_args == ["--output-format", "json"]
+    assert grok_client.config_args == ["--permission-mode", "acceptEdits"]
+    assert set(registry.list_roles("grok")) == {"default", "planner", "codereviewer", "codegen"}
+    assert grok_client.get_role("default").prompt_path.name == "default.txt"
+    assert grok_client.get_role("planner").prompt_path.name == "default_planner.txt"
+    assert grok_client.get_role("codereviewer").prompt_path.name == "default_codereviewer.txt"
+    assert grok_client.get_role("codegen").prompt_path.name == "default_codegen.txt"
+    for role_name in registry.list_roles("grok"):
+        assert grok_client.get_role(role_name).prompt_path.exists()
 
 
 def test_max_response_chars_defaults_to_20000(monkeypatch):
@@ -365,12 +377,14 @@ def test_apply_output_limit_codegen_without_summary_keeps_excerpt_only():
     assert metadata["output_excerpt_length"] == min(4000, MAX_RESPONSE_CHARS // 2)
     assert metadata["events_removed_for_truncated"] is True
 
+
 @pytest.mark.parametrize(
     ("cli_name", "expected_phrase"),
     [
         ("claude", "Claude Code agent"),
         ("codex", "Codex CLI agent"),
         ("gemini", "Gemini CLI agent"),
+        ("grok", "Grok CLI agent"),
     ],
 )
 def test_agent_capabilities_guidance_reflects_cli_name(cli_name, expected_phrase):
@@ -413,3 +427,35 @@ async def test_prepare_prompt_defaults_cli_name():
     prompt = await tool.prepare_prompt(request)
 
     assert "Gemini CLI agent" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cli_name", "expected_phrase", "expected_external"),
+    [
+        ("claude", "Claude Code agent", True),
+        ("grok", "Grok CLI agent", True),
+        ("codex", "Codex CLI agent", False),
+        ("gemini", "Gemini CLI agent", False),
+    ],
+)
+async def test_prepare_prompt_system_prompt_delivery_by_cli(cli_name, expected_phrase, expected_external):
+    tool = CLinkTool()
+    client = tool._registry.get_client(cli_name)
+    role = client.get_role("default")
+    request = CLinkRequest(
+        prompt="Review auth module",
+        cli_name=cli_name,
+        role="default",
+    )
+    system_prompt = role.prompt_path.read_text(encoding="utf-8").strip()
+
+    prompt = await tool.prepare_prompt(request)
+
+    assert tool._use_external_system_prompt(client) is expected_external
+    assert expected_phrase in prompt
+    assert "=== USER REQUEST ===\nReview auth module" in prompt
+    if expected_external:
+        assert system_prompt not in prompt
+    else:
+        assert system_prompt in prompt
